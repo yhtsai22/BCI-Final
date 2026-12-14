@@ -47,3 +47,13 @@ ehthumbs.db
 # ==========================================
 *.log
 *.tmp
+
+# ==========================================
+# BCI car: recordings and personal calibrations (redo per person / headset)
+# ==========================================
+alpha/recordings/
+ssvep/recordings/
+ssvep/drive_recordings/
+alpha_calibration.json
+ssvep_drive_calibration.json
+head_calibration.json

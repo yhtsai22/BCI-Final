@@ -150,10 +150,16 @@ class SimulatedSource(EEGSource):
     simulated = True
     BEST_HZ = 12.0
 
-    def __init__(self, current_flicker):
-        """:param current_flicker: function returning the frequency on screen, or None."""
+    def __init__(self, current_flicker, eyes_closed=None):
+        """
+        :param current_flicker: function returning the frequency being looked at, or None.
+        :param eyes_closed: optional function returning True while the eyes are closed:
+            alpha then grows strongly, the flicker response disappears, and closing or
+            opening the eyes makes a blink-like artifact. None = original behaviour.
+        """
         super().__init__()
         self.current_flicker = current_flicker
+        self.eyes_closed = eyes_closed
 
     def _run(self):
         rng = np.random.default_rng()
@@ -164,6 +170,7 @@ class SimulatedSource(EEGSource):
         frontal = np.array([1.0, 0.95, 0.1, 0.1, 0.03, 0.03, 0.3, 0.05])
         slow = np.zeros(8)
         last, next_blink = pylsl.local_clock(), pylsl.local_clock() + 2
+        was_closed = False
         while self._running:
             time.sleep(0.02)
             count = int((pylsl.local_clock() - last) * self.fs)
@@ -174,8 +181,15 @@ class SimulatedSource(EEGSource):
             noise = rng.normal(0, 4, (count, 8))
             drift = slow + np.cumsum(rng.normal(0, 0.8, (count, 8)), axis=0)
             slow = drift[-1] * 0.98
-            alpha = 8 * (1 + 0.5 * np.sin(2 * np.pi * 0.2 * t)) * np.sin(2 * np.pi * 10 * t)
-            freq = self.current_flicker()
+            alpha_gain, closed = 1.0, False
+            if self.eyes_closed is not None:
+                closed = bool(self.eyes_closed())
+                alpha_gain = 3.0 if closed else 0.3
+                if closed != was_closed:  # eyelid movement looks like a blink on Fp1/Fp2
+                    next_blink = t[0] + 0.1
+                    was_closed = closed
+            alpha = alpha_gain * 8 * (1 + 0.5 * np.sin(2 * np.pi * 0.2 * t)) * np.sin(2 * np.pi * 10 * t)
+            freq = None if closed else self.current_flicker()
             ssvep = np.zeros(count)
             if freq:
                 amplitude = 1 + 4 * np.exp(-((freq - self.BEST_HZ) / 1.5) ** 2)
