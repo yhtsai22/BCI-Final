@@ -1,189 +1,110 @@
-# BCI Mind-Controlled Car Lab — Starter Guide
+# BCI 腦控車：Hybrid 版（閉眼 alpha ＋ 轉頭）
 
-Welcome to the **"BCI Mind-Controlled Car"** in-class lab for the **Brain-Computer Interface** course (offered by the **Brain and Computational Intelligence Laboratory (BCI Lab)**, College of Computer Science, National Yang Ming Chiao Tung University (NYCU), Taiwan)! In this experiment, you will design and implement a real-time EEG signal processing algorithm in **Python 3.13** (compatible with Python 3.11 ~ 3.13) to drive an Arduino robot car using your brainwaves via the **Lab Streaming Layer (LSL)**.
+**Hybrid 版**：前進用 alpha 腦波，左右轉用頭戴裝置的陀螺儀
 
-All low-level hardware communication (Bluetooth Serial handshaking and LSL EEG streaming) is already implemented for you inside the `core/` module. Furthermore, the framework includes a **Mock Mode** simulator so you can develop and test your code on your own laptop without needing physical hardware.
+## 控制方式
 
----
+駕駛全程可以閉眼，由隊友口頭指揮。
 
-## Project Structure
+| 指令 | 怎麼做 | 訊號 |
+| :--- | :--- | :--- |
+| 前進 | 閉眼 → O1/O2 的 alpha（8–13 Hz）維持高檔就持續前進 | EEG（alpha） |
+| 左轉／右轉 | 頭往左／右轉 → 轉一小段（0.8 秒） | 陀螺儀 |
+| 停止 | 睜眼、頭不動 | — |
 
-```text
-.
-├── starter_car.py          # Your main entry point: Implement custom_bci_controller() here!
-├── manual_test.py          # Pre-lab diagnostic tool: Test Bluetooth car (WASD) & LSL EEG stream
-├── core/                   # Low-level hardware & DSP modules (No changes needed)
-│   ├── __init__.py         # Exports CarController and LSLReceiver
-│   ├── car_serial.py       # Bluetooth/Serial communication with the Arduino car
-│   ├── dsp_utils.py        # Ready-to-use DSP helpers (bandpass filter, FFT PSD, band power)
-│   └── lsl_receiver.py     # Real-time LSL EEG sliding-window receiver
-├── requirements.txt        # Python 3.11~3.13 package dependencies
-├── pyproject.toml          # uv project configuration (requires-python >=3.11,<3.14)
-└── LICENSE                 # BSD 3-Clause License (BCI Lab, NYCU)
-```
+- 閉眼時 alpha 會升高好幾倍，幾乎每個人都有，訊號明顯。
+- 轉頭由陀螺儀判斷，不受腦波雜訊影響。
 
----
+## 環境安裝
 
-## Step 1: Environment Setup & Installation
+需要 Python **3.11–3.13**。
 
-We use **`uv`** for fast and reliable Python environment management (recommended: **Python 3.13**, compatible with Python 3.11 ~ 3.13).
-
-> **OS & Hardware Note**: This Python framework is cross-platform (Windows, Linux, macOS) and works with any LSL-compatible EEG system as well as offline **Mock Mode** (`--mock-car --mock-eeg`). Note that our lab's **Cygnus** EEG acquisition software is **Windows-only** (if you use Linux / macOS, you can develop offline with Mock Mode, use another LSL-compatible EEG stream, or receive the Cygnus LSL stream over the local network from a Windows PC).
-
-### 1. Install `uv`
-
-**Windows (via `winget`)**:
-```powershell
-winget install --id=Astral-sh.uv -e
-```
-
-**Linux / macOS (via `curl` or `wget`)**:
 ```bash
-# Using curl
-curl -LsSf https://astral.sh/uv/install.sh | sh
-
-# Or using wget
-wget -qO- https://astral.sh/uv/install.sh | sh
+uv venv .venv --python 3.13 && uv pip install -r requirements.txt
+# 或：python3.12 -m venv .venv && .venv/bin/pip install -r requirements.txt
 ```
 
-### 2. Create & Activate Virtual Environment
-Run the following commands in the project root directory:
-```powershell
-# Create a Python 3.13 virtual environment (uv automatically downloads Python 3.13 if needed)
-uv venv .venv --python 3.13
+## 使用流程
 
-# Activate on Windows PowerShell
-.venv\Scripts\Activate.ps1
+```bash
+# 1. 檢查訊號
+python manual_test.py --test-eeg
 
-# Activate on Linux / macOS
-source .venv/bin/activate
-```
+# 2. alpha 校正（約 2 分鐘；響 1 聲閉眼、2 聲睜眼）
+python alpha/record.py
 
-### 3. Install Dependencies
-```powershell
-# Install core dependencies (NumPy, SciPy, PyLSL, PySerial)
-uv pip install -r requirements.txt
-# Or using uv sync:
-uv sync
+# 3. 先不接車看 log（第一次會做轉頭校正：不動 → 左轉 → 右轉）
+python starter_car.py --mock-car
 
-# (Optional) If your algorithm uses PyTorch, MNE, or Braindecode:
-uv sync --extra dl
-```
-
----
-
-## Step 2: Pre-Lab Hardware & Stream Diagnostics (`manual_test.py`)
-
-Before running your BCI algorithm, use `manual_test.py` to verify both your **Bluetooth robot car** and your **LSL EEG stream**:
-
-```powershell
-# --- A. One-Shot Full Hardware Check (Car Handshake + EEG Stream) ---
-python manual_test.py --check-all
-
-# --- B. Bluetooth Car Port Check & WASD Manual Control ---
-python manual_test.py --list-ports          # List all detected Serial COM ports
-python manual_test.py --check-auto-port     # Test automatic Bluetooth handshake
-python manual_test.py                       # Launch interactive WASD car control (auto-detects port)
-python manual_test.py --port COM13          # Launch WASD control on a specific COM port
-python manual_test.py --mock-car            # Test WASD control offline without a physical car
-
-# --- C. LSL EEG Stream Discovery & Live Signal Monitor ---
-python manual_test.py --list-streams                # List all active LSL streams (>0Hz EEG and 0Hz Markers)
-python manual_test.py --test-eeg                    # Live monitor (auto-detects active >0Hz EEG stream)
-python manual_test.py --test-eeg --stream Cygnus    # Live monitor (specify a target LSL stream name)
-```
-* **Keyboard Controls (WASD Mode)**: Hold `W` (Forward), `S` (Backward), `A` (Turn Left), `D` (Turn Right). Release all keys to `STOP`. Press `ESC` or `Q` to quit.
-
----
-
-## Step 3: Core API Reference
-
-You **do not** need to edit any files inside `core/`. Everything you need is exposed through `LSLReceiver`, `CarController`, and `core.dsp_utils`.
-
-### 1. EEG Stream Receiver (`LSLReceiver`)
-```python
-from core import LSLReceiver
-
-# Auto-detects the active >0Hz LSL EEG stream by default (stream_name=None)
-receiver = LSLReceiver(buffer_seconds=1.0, mock=False)
-```
-
-| Method / Property | Return Type & Shape | Description |
-| :--- | :--- | :--- |
-| `receiver.get_buffer()` | `np.ndarray`<br>Shape `(C, T)`, e.g., `(2, 1000)`<br>`dtype=float32` | Returns a thread-safe copy of the latest sliding window (`C` channels × `T` time samples). Default channels `(4, 5)` correspond to occipital electrodes (`O1`, `O2`). |
-| `receiver.get_tensor(device='cpu')` | `torch.Tensor`<br>Shape `(1, C, T)`<br>`dtype=torch.float32` | Returns a `Batch=1` PyTorch tensor ready for deep learning inference (requires `torch`). |
-| `receiver.sample_rate` | `int` (Hz) | Hardware sampling rate in Hz (automatically synchronized with the LSL stream, typically `1000` Hz). |
-| `receiver.is_ready()` | `bool` | Returns `True` once the rolling buffer has collected a full window of samples. |
-
-### 2. DSP Helper Functions (`core.dsp_utils`)
-```python
-from core.dsp_utils import design_bandpass_filter, apply_bandpass_filter, compute_psd, get_band_power
-```
-
-| Function | Signature | Description |
-| :--- | :--- | :--- |
-| `design_bandpass_filter` | `design_bandpass_filter(lowcut, highcut, sample_rate, order=4) -> (b, a)` | Designs a Butterworth bandpass filter. |
-| `apply_bandpass_filter` | `apply_bandpass_filter(b, a, data) -> np.ndarray` | Applies zero-phase bandpass filtering along the time axis. |
-| `compute_psd` | `compute_psd(data, sample_rate, apply_window=True) -> (freq_axis, avg_psd)` | Removes DC offset, applies a Hanning window, and computes normalized single-sided FFT Power Spectral Density. |
-| `get_band_power` | `get_band_power(psd, freq_axis, low, high) -> float` | Sums PSD power within `[low, high]` Hz. |
-
-### 3. Robot Car Controller (`CarController`)
-```python
-from core import CarController
-
-# Auto-detects the Bluetooth COM port via active handshake by default (port=None)
-car = CarController(mock=False)
-```
-
-| Command String | Action | Description |
-| :---: | :--- | :--- |
-| `'0'` | **STOP** | Stop all motors (`car.send_command('0')` or `car.stop()`) |
-| `'1'` | **FORWARD** | Drive forward (`car.send_command('1')` or `car.forward()`) |
-| `'2'` | **BACKWARD** | Drive backward (`car.send_command('2')` or `car.backward()`) |
-| `'3'` | **LEFT** | Turn left (`car.send_command('3')` or `car.left()`) |
-| `'4'` | **RIGHT** | Turn right (`car.send_command('4')` or `car.right()`) |
-
----
-
-## Step 4: Implement Your BCI Controller (`starter_car.py`)
-
-Open `starter_car.py` and locate the function `custom_bci_controller(eeg_data: np.ndarray, sample_rate: float) -> str`.
-
-Your task is to analyze the incoming `eeg_data` matrix of shape `(channels, samples)` and return one of the car command strings (`'0'`, `'1'`, `'2'`, `'3'`, or `'4'`).
-
-### Running Your Code
-
-Both `--port` and `--stream` are **automatically detected** by default (the framework automatically handshakes with the Arduino Bluetooth port and locks onto the active `>0 Hz` LSL EEG stream):
-
-```powershell
-# 1. Offline Simulation Mode (Test your code without hardware)
-python starter_car.py --mock-car --mock-eeg
-
-# 2. Real Hardware Mode (Auto-detects both Bluetooth COM port & LSL EEG stream!)
+# 4. 接上真車
 python starter_car.py
-
-# 3. Real Hardware Mode with optional manual overrides (COM port, stream name, or window length)
-python starter_car.py --port COM13 --stream Cygnus --window 1.0
 ```
 
----
+步驟 2 錄完會自動分析，判定「適合／勉強可用／不適合」，可用才會寫出 `alpha_calibration.json`，主程式啟動時自動讀取。重新分析：`python alpha/analyze.py`（加 `--force` 可硬存）。轉頭校正存成 `head_calibration.json`，要重做加 `--calibrate-head`。
 
-## Final Competition: Hybrid Version (`starter_car.py`)
+### 常用參數
 
-| Command | Control | Signal |
+| 參數 | 說明 |
+| :--- | :--- |
+| `--stream 083703` | 鎖定我們的頭戴裝置（預設），找不到就停止 |
+| `--port COM13` | 指定車子 COM port（預設自動偵測） |
+| `--slow-steps 3` | 啟動時降速幾段（0 = 不調） |
+| `--calibrate-head` | 重做轉頭校正 |
+| `--mock-car` / `--replay <資料夾>` | 模擬車子／用錄好的資料測試 |
+
+### Log
+
+```
+[14:03:12] Alpha -0.05/-0.19 CLOSED     | Head   +12% | GO   | Command: '1' (FORWARD)
+```
+
+`Alpha 值/門檻` = 目前 alpha 特徵與閉眼門檻；`CLOSED`／`open` = 眼睛狀態；`ART` = 雜訊太大不判斷；`Head` = 轉頭速度佔觸發門檻的 %（超過 100% 轉彎，正 = 左）；`GO`／`TURN`／`IDLE` = 前進／轉彎／停止。
+
+## 程式流程
+
+```
+alpha/record.py ──> alpha/analyze.py ──> alpha_calibration.json ─┐
+starter_car.py 第一次執行 ──> 轉頭校正 ──> head_calibration.json ─┤
+                                                                  ▼
+starter_car.py：每 0.2 秒取最新資料
+  1. 陀螺儀偵測到轉頭？ ──是──> 左／右轉 0.8 秒，之後 3 秒不理會頭部動作
+  2. alpha 判定閉眼？   ──是──> 前進（轉彎期間及之後 0.5 秒不更新 alpha）
+  3. 否則停止
+```
+
+**alpha 校正**：每段丟掉前 1.5 秒，切成 1 秒視窗；找個人 alpha 頻率（7–13 Hz 中閉眼比睜眼高最多者，取 ± 2 Hz）；特徵為 `log10(alpha 功率 / 4–30 Hz 功率)`。比較 O1／O2／Pz 組合，以交叉驗證（每次留一輪測試）算出 AUC、偵測率、誤觸率。AUC ≥ 0.90、偵測 ≥ 80%、誤觸 ≤ 5% 為「適合」；AUC ≥ 0.75、偵測 ≥ 50%、誤觸 ≤ 10% 為「勉強可用」。
+
+**開車時的 alpha 判定**：特徵連續 0.6 秒高於門檻才算閉眼，連續 0.4 秒低於較低門檻才算睜眼（遲滯，避免來回跳）。
+
+**安全機制**：2 秒沒收到 EEG 自動停車；`Ctrl+C` 一定送停車；校正檔不是這台頭戴裝置做的，就拒絕使用。
+
+## 調參數
+
+| 檔案 | 參數（預設） | 說明 |
 | :--- | :--- | :--- |
-| Forward | Eyes closed — keeps driving while the alpha rhythm (O1/O2) stays high | EEG |
-| Left / Right | Turn the head left / right — one turn burst | Gyroscope |
-| Stop | Eyes open, head still | — |
+| `starter_car.py` | `TURN_S`（0.8） | 每次轉頭轉幾秒 |
+| `starter_car.py` | `TURN_COOLDOWN_S`（3.0） | 轉完多久內不理會頭部動作 |
+| `bci_car/alpha.py` | `ON_HOLD_S` / `OFF_HOLD_S`（0.6 / 0.4） | 閉眼／睜眼要維持多久，調小反應快但易誤觸 |
+| `bci_car/head.py` | `HEAD_TURN_RATIO`（0.5） | 轉頭靈敏度，越小越靈敏 |
 
-Alpha is calibrated per person: **record → judge suitable / marginal / unsuitable → save `alpha_calibration.json`**, which `starter_car.py` loads automatically (a calibration from another headset or the simulator is refused).
+改完用 `--replay` 跑同一份錄音比較。
 
-```powershell
-python manual_test.py --test-eeg              # signal check
-python alpha/record.py                        # eyes open/closed, ~2 min (beeps: 1 = close, 2 = open)
-python alpha/analyze.py                       # re-analyze the latest recording (report.png)
-python starter_car.py --mock-car              # watch the log first
-python starter_car.py                         # head-turn calibration runs the first time
-python starter_car.py --replay alpha/recordings/<folder>   # test on a recording, no hardware
-python alpha/record.py --simulate             # fake EEG
+## 常見問題
+
+| 狀況 | 處理 |
+| :--- | :--- |
+| alpha 判定不適合 | 撥開 O1/O2 下的頭髮、確認電極貼緊再錄；閉眼要放鬆、不要咬牙 |
+| 閉眼後很久才前進 | 調小 `ON_HOLD_S`，或看 `report.png` 門檻是否太高 |
+| 睜眼時誤前進 | 重新校正，或調大 `ON_HOLD_S` |
+| log 一直 `ART` | 電極接觸不良或身體在動 |
+| `Head-turn control is off` | Cygnus 沒送陀螺儀資料 |
+| `Headset '083703' not found` | Cygnus 沒串流，或用 `--stream` 指定 |
+
+## 檔案結構
+
+```
+starter_car.py        主程式（custom_bci_controller）
+alpha/record.py       alpha 校正；analyze.py 分析與判定
+bci_car/              alpha 偵測器、轉頭偵測、主迴圈（校正和開車共用）
+core/                 課程提供的車子與 LSL 模組
 ```
