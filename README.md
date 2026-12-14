@@ -165,3 +165,27 @@ python starter_car.py
 # 3. Real Hardware Mode with optional manual overrides (COM port, stream name, or window length)
 python starter_car.py --port COM13 --stream Cygnus --window 1.0
 ```
+
+---
+
+## Final Competition: Pure EEG Version (`starter_car_eeg.py`)
+
+| Command | Control | Signal |
+| :--- | :--- | :--- |
+| Forward | Look at the top flickering box once — the car keeps going (latched) | SSVEP |
+| Left / Right | Look at the left / right box — turns while looking, then back to forward | SSVEP |
+| Stop | Close the eyes — stops and clears the latch | Alpha |
+
+Every control is calibrated per person: **record → judge suitable / marginal / unsuitable → save a calibration file** that `starter_car_eeg.py` loads automatically (a calibration from another headset or the simulator is refused).
+
+```powershell
+python manual_test.py --test-eeg                          # signal check
+python ssvep/record.py --freqs "6.5,7.5,14,16,17,19"      # rank frequencies, pick 3 (avoid 8-13 Hz)
+python alpha/record.py                                    # eyes-closed stop -> alpha_calibration.json
+python ssvep/calibrate_drive.py --freqs 14 16 18          # forward left right -> ssvep_drive_calibration.json
+python ssvep/calibrate_drive.py --freqs 14 16 18 --quick  # ~1.5 min recalibration on site
+python starter_car_eeg.py --mock-car                      # watch the log first
+python starter_car_eeg.py --fullscreen
+python starter_car_eeg.py --replay ssvep/drive_recordings/<folder>   # test on a recording
+# alpha/record.py and ssvep/calibrate_drive.py also take --simulate (fake EEG)
+```
