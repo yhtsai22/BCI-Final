@@ -165,3 +165,25 @@ python starter_car.py
 # 3. Real Hardware Mode with optional manual overrides (COM port, stream name, or window length)
 python starter_car.py --port COM13 --stream Cygnus --window 1.0
 ```
+
+---
+
+## Final Competition: Hybrid Version (`starter_car.py`)
+
+| Command | Control | Signal |
+| :--- | :--- | :--- |
+| Forward | Eyes closed — keeps driving while the alpha rhythm (O1/O2) stays high | EEG |
+| Left / Right | Turn the head left / right — one turn burst | Gyroscope |
+| Stop | Eyes open, head still | — |
+
+Alpha is calibrated per person: **record → judge suitable / marginal / unsuitable → save `alpha_calibration.json`**, which `starter_car.py` loads automatically (a calibration from another headset or the simulator is refused).
+
+```powershell
+python manual_test.py --test-eeg              # signal check
+python alpha/record.py                        # eyes open/closed, ~2 min (beeps: 1 = close, 2 = open)
+python alpha/analyze.py                       # re-analyze the latest recording (report.png)
+python starter_car.py --mock-car              # watch the log first
+python starter_car.py                         # head-turn calibration runs the first time
+python starter_car.py --replay alpha/recordings/<folder>   # test on a recording, no hardware
+python alpha/record.py --simulate             # fake EEG
+```
