@@ -21,7 +21,7 @@ ALPHA_CALIBRATION_FILE = Path(__file__).resolve().parent.parent / "alpha_calibra
 TOTAL_BAND_HZ = (4.0, 30.0)
 ARTIFACT_BAND_HZ = (3.0, 45.0)  # band used to judge movement noise (same as ssvep/scoring.py)
 MAX_P2P_UV = 200.0              # larger swing in a window = movement noise, ignore that window
-ON_HOLD_S = 0.6                 # feature must stay above "on" this long to count as eyes closed
+ON_HOLD_S = 0.8                 # feature must stay above "on" this long to count as eyes closed
 OFF_HOLD_S = 0.4                # ... and below "off" this long to count as eyes open again
 
 _sos_cache: dict = {}

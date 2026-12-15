@@ -22,6 +22,8 @@ from bci_car.recording import load_eeg, load_segments, load_session
 
 UPDATE_S = 0.2
 STALE_S = 2.0  # no new EEG for this long -> STOP
+STOP_RESEND_S = 1.0  # keep re-sending STOP this long after the car stops: a STOP lost over
+                     # Bluetooth would otherwise never be repeated (identical commands are skipped)
 COMMAND_NAMES = {'0': 'STOP', '1': 'FORWARD', '2': 'BACKWARD', '3': 'LEFT', '4': 'RIGHT'}
 
 
@@ -130,16 +132,19 @@ def open_car(args) -> CarController:
     return car
 
 
-def run(car, receiver, step, on_command=None):
+def run(car, receiver, step, on_command=None, wake_at=None):
     """
     Main loop. step(buffer, sample_rate, now) -> (command, status_text).
     on_command(command) is called after each send (e.g. to update the stimulus window).
+    wake_at() -> monotonic time the current command should end (e.g. a timed burst); the loop
+    wakes up then instead of at the next UPDATE_S tick, so bursts keep their exact length.
     """
     if getattr(receiver, "replay", False):
         return _run_replay(receiver, step)
 
     print("[OK] System ready! Streaming EEG data...  (Ctrl+C to stop)\n")
     last_count, last_new = receiver.samples_collected, time.monotonic()
+    last_command, changed_at = None, time.monotonic()
     try:
         while True:
             now = time.monotonic()
@@ -151,10 +156,17 @@ def run(car, receiver, step, on_command=None):
                 command, status = step(receiver.get_buffer(), receiver.sample_rate, now)
             print(f"\r[{time.strftime('%H:%M:%S')}] {status} | Command: '{command}' "
                   f"({COMMAND_NAMES.get(command, command)})   ", end="", flush=True)
-            car.send_command(command)
+            if command != last_command:
+                last_command, changed_at = command, now
+            car.send_command(command, force=command == '0' and now - changed_at <= STOP_RESEND_S)
             if on_command:
                 on_command(command)
-            time.sleep(max(0.0, UPDATE_S - (time.monotonic() - now)))
+            next_t = now + UPDATE_S
+            if wake_at is not None:
+                end = wake_at()
+                if time.monotonic() < end < next_t:
+                    next_t = end
+            time.sleep(max(0.0, next_t - time.monotonic()))
     except KeyboardInterrupt:
         print("\n\n[INFO] Interrupted by user. Safely shutting down...")
     finally:

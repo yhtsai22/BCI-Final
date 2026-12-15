@@ -3,8 +3,9 @@
 BCI Mind-Controlled Car - HYBRID version (alpha EEG + head turns)
 ====================================================================
 Controls:
-  - FORWARD : close the eyes. While the alpha rhythm (8-13 Hz over O1/O2) stays high,
-              the car keeps driving forward. Open the eyes -> STOP.          [EEG]
+  - FORWARD : close the eyes. Once the alpha rhythm (8-13 Hz over O1/O2) has stayed high
+              for 0.8 s, the car drives ONE forward burst (1 s). For the next one,
+              open the eyes and close them again.                           [EEG]
   - LEFT    : turn the head to the left  -> one LEFT burst  (gyroscope)      [movement]
   - RIGHT   : turn the head to the right -> one RIGHT burst (gyroscope)      [movement]
   - STOP    : anything else.
@@ -31,7 +32,7 @@ import numpy as np
 
 from bci_car import runner
 from bci_car.alpha import AlphaDetector, load_alpha_calibration
-from bci_car.head import detect_head_turn, setup_head_control
+from bci_car.head import HEAD_WINDOW_S, RETURN_BLOCK_S, detect_head_turn, setup_head_control
 
 # ====================================================================
 # [Student Algorithm Zone]
@@ -48,11 +49,20 @@ N_EEG = len(EEG_INDICES)
 GYRO_ROWS = slice(N_EEG, N_EEG + len(GYRO_INDICES))
 
 # --- Tunable parameters ---
-TURN_S = 0.8                 # How long the car turns left/right per head turn
+# How long the car turns per head turn. Left and right differ because the car has no angle
+# feedback and its motors are not identical: tune each to 45 deg with car_turn_test.py.
+TURN_LEFT_S = 0.8 / 4
+TURN_RIGHT_S = 0.8 / 4
 TURN_COOLDOWN_S = 3.0        # After a turn, ignore head movement this long (the head coming back)
 ALPHA_FREEZE_S = 0.5         # After a turn burst, ignore alpha this long (movement pollutes O1/O2)
+FORWARD_S = 0.5              # How long the car drives forward per eye closure
+# Eyes closed for ON_HOLD_S (bci_car/alpha.py, 0.8 s) -> ONE forward burst of FORWARD_S.
+# Keeping the eyes closed does not drive further: open them and close them again for the next one.
 
-_state = {"action": "0", "action_until": float("-inf"), "cooldown_until": float("-inf")}
+_state = {"action": "0", "action_until": float("-inf"), "turn_until": float("-inf"),
+          "cooldown_until": float("-inf"), "was_closed": False,
+          "block_dir": None, "block_until": float("-inf")}
+OPPOSITE = {'3': '4', '4': '3'}
 _alpha: AlphaDetector | None = None      # None = alpha control off
 _head_calibration: dict | None = None    # None = head-turn control off
 
@@ -66,38 +76,65 @@ def custom_bci_controller(eeg_data: np.ndarray, sample_rate: int, gyro_data: np.
     :return: (command, status text for the console)
              command: '0'=STOP, '1'=FORWARD, '3'=LEFT, '4'=RIGHT
     """
-    # 1. Head turn -> LEFT/RIGHT burst. Only look at gyro data from after the cooldown,
-    #    so the head coming back to the middle does not trigger the opposite turn.
+    # 1. Head turn -> LEFT/RIGHT burst. The head coming back to the middle must not trigger
+    #    the opposite turn:
+    #    - after a turn, no new turn for TURN_COOLDOWN_S (gyro data from then is ignored);
+    #    - after a turn, or a movement too slow to trigger, the opposite direction is blocked
+    #      until the head has come back (or RETURN_BLOCK_S after the cooldown has passed),
+    #      so holding the head turned longer than the cooldown does not trigger on the way back.
     fresh_s = now - _state["cooldown_until"]
-    turn, yaw = detect_head_turn(gyro_data, sample_rate, float("inf"), _head_calibration)
-    if fresh_s >= 0:
-        turn, _ = detect_head_turn(gyro_data, sample_rate, fresh_s, _head_calibration)
-        if turn:
+    _, yaw, moved_any = detect_head_turn(gyro_data, sample_rate, float("inf"), _head_calibration)
+    blocked = now < _state["block_until"]
+    returning = False
+    if fresh_s < 0:
+        # Cooldown: no turns, but watch for the head coming back so the block can be lifted.
+        if blocked and moved_any is not None and moved_any == _state["block_dir"]:
+            returning = True
+            _state["block_until"] = now + HEAD_WINDOW_S
+    else:
+        turn, _, moved = detect_head_turn(gyro_data, sample_rate, fresh_s, _head_calibration)
+        if blocked and moved is not None and moved == _state["block_dir"]:
+            # The head coming back: ignore it, and lift the block once it has left the window.
+            returning = True
+            _state["block_until"] = now + HEAD_WINDOW_S
+        elif turn:  # a turn also cuts a forward burst short
             _state["action"] = turn
-            _state["action_until"] = now + TURN_S
-            _state["cooldown_until"] = now + TURN_S + TURN_COOLDOWN_S
-    turning = now < _state["action_until"]
+            turn_s = TURN_LEFT_S if turn == '3' else TURN_RIGHT_S
+            _state["action_until"] = _state["turn_until"] = now + turn_s
+            _state["cooldown_until"] = now + turn_s + TURN_COOLDOWN_S
+            _state["block_dir"] = OPPOSITE[turn]
+            _state["block_until"] = _state["cooldown_until"] + RETURN_BLOCK_S
+        elif moved is not None:  # moved, but too slowly to count as a turn
+            _state["block_dir"] = OPPOSITE[moved]
+            _state["block_until"] = now + RETURN_BLOCK_S
+    turning = now < _state["turn_until"]
 
-    # 2. Alpha -> FORWARD while the eyes stay closed (not during / right after a turn).
+    # 2. Alpha -> ONE forward burst each time the eyes switch from open to closed
+    #    (alpha is not updated during / right after a turn).
     eyes_closed = False
     if _alpha is not None:
-        if now >= _state["action_until"] + ALPHA_FREEZE_S:
+        if now >= _state["turn_until"] + ALPHA_FREEZE_S:
             _alpha.update(eeg_data, sample_rate, now)
         eyes_closed = _alpha.closed
+    if eyes_closed and not _state["was_closed"] and not turning:
+        _state["action"] = '1'
+        _state["action_until"] = now + FORWARD_S
+    _state["was_closed"] = eyes_closed
 
-    if turning:
-        command, phase = _state["action"], "TURN"
-    elif eyes_closed:
-        command, phase = '1', "GO  "
+    if now < _state["action_until"]:
+        command = _state["action"]
+        phase = "GO  " if command == '1' else "TURN"
     else:
-        command, phase = '0', "IDLE"
+        command = '0'
+        phase = "WAIT" if eyes_closed else "IDLE"  # WAIT = burst done, open the eyes to re-arm
 
     if _alpha is not None:
         alpha_txt = (f"Alpha {_alpha.value:+.2f}/{_alpha.on:+.2f}"
                      f"{' CLOSED' if eyes_closed else ' open  '}{' ART' if _alpha.artifact else '    '}")
     else:
         alpha_txt = "Alpha OFF"
-    return command, f"{alpha_txt} | Head {yaw * 100:+5.0f}% | {phase}"
+    head_txt = f"Head {yaw * 100:+5.0f}%{' RET' if returning else '    '}"  # RET = head coming back, ignored
+    return command, f"{alpha_txt} | {head_txt} | {phase}"
 
 
 # ====================================================================
@@ -144,7 +181,8 @@ def main():
     def step(buffer, fs, now):
         return custom_bci_controller(buffer[:N_EEG], fs, buffer[GYRO_ROWS], now)
 
-    runner.run(car, receiver, step)
+    # Wake up exactly when a burst ends so short bursts are not stretched to the 0.2 s loop tick.
+    runner.run(car, receiver, step, wake_at=lambda: _state["action_until"])
 
 
 if __name__ == "__main__":

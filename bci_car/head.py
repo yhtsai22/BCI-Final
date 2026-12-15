@@ -13,6 +13,9 @@ from pathlib import Path
 import numpy as np
 
 HEAD_TURN_RATIO = 0.5        # Head turn = this fraction of the calibrated turn speed (lower = more sensitive)
+HEAD_MOVE_RATIO = 0.35       # A movement this big (fraction of the trigger threshold) counts as "the head moved"
+RETURN_BLOCK_S = 4.0         # After the head moved one way without triggering, ignore the opposite
+                             # direction this long: that is the head coming back, not a new turn
 HEAD_WINDOW_S = 0.5          # Only look at the latest this many seconds of gyro data
 HEAD_SMOOTH_S = 0.05         # Gyro moving-average length
 HEAD_CALIBRATION_FILE = Path(__file__).resolve().parent.parent / "head_calibration.json"
@@ -60,28 +63,37 @@ def fit_head_calibration(still: np.ndarray, left: np.ndarray, right: np.ndarray,
 
 
 def detect_head_turn(gyro_data: np.ndarray | None, sample_rate: int, max_age: float,
-                     calibration: dict | None) -> tuple[str | None, float]:
+                     calibration: dict | None) -> tuple[str | None, float, str | None]:
     """
-    Return (command, strength): command is '3' (LEFT), '4' (RIGHT) or None; strength is the
-    current peak turn speed relative to the threshold (>1 = triggers, positive = left).
+    Return (command, strength, moved):
+      command  '3' (LEFT), '4' (RIGHT) or None
+      strength current peak turn speed relative to the threshold (>1 = triggers, positive = left)
+      moved    direction ('3'/'4') of the FIRST clear head movement in the window, even one too
+               slow to trigger, or None. Used to recognize the head coming back afterwards.
     Gyro data older than max_age seconds is ignored.
     """
     if calibration is None or gyro_data is None:
-        return None, 0.0
+        return None, 0.0, None
     n_smooth = max(1, int(HEAD_SMOOTH_S * sample_rate))
     n = int(min(HEAD_WINDOW_S, max_age) * sample_rate)
     if n < n_smooth:
-        return None, 0.0
+        return None, 0.0, None
     bias = np.array(calibration["bias"])[:, None]
     yaw = np.array(calibration["axis"]) @ (gyro_data[:, -n:] - bias)
     yaw = _smooth(yaw, sample_rate)[0] / (HEAD_TURN_RATIO * calibration["turn_speed"])
 
     strength = float(yaw[np.argmax(np.abs(yaw))])
+    moves = np.flatnonzero(np.abs(yaw) >= HEAD_MOVE_RATIO)
+    if len(moves) == 0:
+        return None, strength, None
+    moved = '3' if yaw[moves[0]] > 0 else '4'
     hits = np.flatnonzero(np.abs(yaw) >= 1.0)
     if len(hits) == 0:
-        return None, strength
-    # The first crossing is the turn itself; a later opposite one is the head coming back.
-    return ('3' if yaw[hits[0]] > 0 else '4'), strength
+        return None, strength, moved
+    # Only the first movement can be a turn: a later opposite one is the head coming back
+    # (also when the first movement was too slow to trigger).
+    command = '3' if yaw[hits[0]] > 0 else '4'
+    return (command if command == moved else None), strength, moved
 
 
 def _record_gyro(receiver, gyro_rows: slice, seconds: float) -> np.ndarray:
