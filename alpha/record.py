@@ -5,7 +5,6 @@ analyzes it and decides whether alpha control will work for this person.
 Usage:
     python alpha/record.py                     # real headset (stream name contains 083703)
     python alpha/record.py --stream 083703     # a different headset
-    python alpha/record.py --simulate          # no hardware, fake EEG for testing
     python alpha/record.py --trials 4          # shorter session
 
 Cues are shown in the terminal and as beeps (the subject cannot read with eyes closed):
@@ -15,7 +14,7 @@ A helper can also read the terminal out loud.
 
 Saved to alpha/recordings/<date>_<time>/ : eeg.csv, events.csv, session.json, and after
 the analysis report.png. The result goes to alpha_calibration.json (project root), which
-starter_car.py and starter_car_eeg.py load automatically.
+starter_car.py loads automatically.
 """
 
 import argparse
@@ -32,12 +31,13 @@ from pylsl import local_clock
 
 from bci_car.alpha import peak_to_peak
 from bci_car.recording import EventWriter
-from ssvep.eeg_source import LslSource, SimulatedSource
+from bci_car.eeg_source import LslSource
 
 RECORDINGS_DIR = Path(__file__).resolve().parent / "recordings"
-REQUIRED = ("O1", "O2")
+REQUIRED = ("O1", "O2")  # channels that must be in the stream
 
 
+# Audio cue (the subject cannot read the screen with eyes closed)
 def beep(times: int):
     try:
         import winsound  # Windows: a real tone, easy to hear in a noisy room
@@ -50,6 +50,7 @@ def beep(times: int):
             time.sleep(0.3)
 
 
+# Wait until the EEG stream delivers data; False after timeout_s
 def wait_for_stream(source, timeout_s: float) -> bool:
     end = time.monotonic() + timeout_s
     last = ""
@@ -82,6 +83,7 @@ def check_signal(source) -> bool:
     return ok
 
 
+# One eyes-open or eyes-closed period: cue, log the start, count down
 def run_phase(label: str, seconds: float, trial: int, n_trials: int, events: EventWriter):
     text = {"open": "睜眼 OPEN  — 看前方，放鬆", "closed": "閉眼 CLOSED — 放鬆，不要動"}[label]
     beep(1 if label == "closed" else 2)
@@ -98,24 +100,22 @@ def run_phase(label: str, seconds: float, trial: int, n_trials: int, events: Eve
 
 
 def main():
+    # Command-line arguments
     parser = argparse.ArgumentParser(description="Alpha (eyes closed) calibration recording")
     parser.add_argument("--stream", default="083703", help="LSL stream name keyword (default: 083703)")
-    parser.add_argument("--simulate", action="store_true", help="Fake EEG, no hardware needed")
     parser.add_argument("--trials", type=int, default=8, help="Open+closed pairs (default: 8)")
     parser.add_argument("--open-s", type=float, default=8.0, help="Seconds per eyes-open period")
     parser.add_argument("--closed-s", type=float, default=8.0, help="Seconds per eyes-closed period")
     parser.add_argument("--no-analyze", action="store_true", help="Only record")
     args = parser.parse_args()
 
-    state = {"closed": False}
-    if args.simulate:
-        source = SimulatedSource(lambda: None, eyes_closed=lambda: state["closed"])
-    else:
-        source = LslSource(args.stream)
+    # Open the EEG source (our headset)
+    source = LslSource(args.stream)
     source.start()
 
+    # Check the stream and the O1/O2 signal before recording
     print("=" * 60)
-    print(" Alpha calibration" + ("  [SIMULATED EEG]" if args.simulate else ""))
+    print(" Alpha calibration")
     print("=" * 60)
     if not wait_for_stream(source, 30.0):
         print(f"[FAIL] No EEG stream. Last status: {source.message}")
@@ -134,6 +134,7 @@ def main():
         source.close()
         sys.exit(1)
 
+    # Create the recording folder and wait for the user
     folder = RECORDINGS_DIR / datetime.now().strftime("%Y%m%d_%H%M%S")
     folder.mkdir(parents=True)
     total = args.trials * (args.open_s + args.closed_s)
@@ -142,6 +143,7 @@ def main():
     print("1 beep = CLOSE eyes, 2 beeps = OPEN eyes. Sit still, relax, do not clench the jaw.")
     input("Press Enter to start... ")
 
+    # Record: alternate eyes open / closed for every round
     source.start_recording(folder / "eeg.csv")
     events = EventWriter(folder / "events.csv")
     finished = False
@@ -151,11 +153,8 @@ def main():
             time.sleep(1)
         print()
         for trial in range(args.trials):
-            state["closed"] = False
             run_phase("open", args.open_s, trial, args.trials, events)
-            state["closed"] = True
             run_phase("closed", args.closed_s, trial, args.trials, events)
-        state["closed"] = False
         events.write(local_clock(), "end")
         beep(2)
         finished = True
@@ -167,10 +166,10 @@ def main():
         events.close()
         source.close()
 
+    # Save the session settings
     (folder / "session.json").write_text(json.dumps({
         "type": "alpha",
         "stream": source.name,
-        "simulated": args.simulate,
         "fs": source.fs,
         "labels": source.labels,
         "trials": args.trials,
@@ -181,6 +180,7 @@ def main():
     }, indent=2, ensure_ascii=False), encoding="utf-8")
     print(f"\n[OK] Saved to {folder}")
 
+    # Analyze right away
     if not args.no_analyze:
         import analyze
         analyze.main([str(folder)])

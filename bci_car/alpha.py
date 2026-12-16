@@ -18,15 +18,16 @@ import numpy as np
 from scipy.signal import butter, detrend, sosfiltfilt
 
 ALPHA_CALIBRATION_FILE = Path(__file__).resolve().parent.parent / "alpha_calibration.json"
-TOTAL_BAND_HZ = (4.0, 30.0)
-ARTIFACT_BAND_HZ = (3.0, 45.0)  # band used to judge movement noise (same as ssvep/scoring.py)
+TOTAL_BAND_HZ = (4.0, 30.0)     # denominator band of the feature
+ARTIFACT_BAND_HZ = (3.0, 45.0)  # band used to judge movement noise
 MAX_P2P_UV = 200.0              # larger swing in a window = movement noise, ignore that window
 ON_HOLD_S = 0.8                 # feature must stay above "on" this long to count as eyes closed
 OFF_HOLD_S = 0.4                # ... and below "off" this long to count as eyes open again
 
-_sos_cache: dict = {}
+_sos_cache: dict = {}           # band-pass filter coefficients, one per sample rate
 
 
+# 3-45 Hz 4th-order Butterworth band-pass, built once per sample rate
 def _band_sos(fs: float):
     key = round(fs)
     if key not in _sos_cache:
@@ -66,11 +67,13 @@ class AlphaDetector:
     """
 
     def __init__(self, calibration: dict, channel_rows: list[int]):
+        # Settings from the calibration file
         self.band = calibration["band"]
         self.window_s = calibration["window_s"]
         self.on = calibration["threshold_on"]
         self.off = calibration["threshold_off"]
         self.rows = channel_rows
+        # Current state
         self.closed = False
         self.value = float("nan")
         self.artifact = False
@@ -79,12 +82,15 @@ class AlphaDetector:
     def update(self, eeg: np.ndarray, fs: float, now: float) -> bool:
         """eeg: (channels, samples) of the whole EEG buffer; uses the latest window_s seconds."""
         window = eeg[self.rows, -int(self.window_s * fs):]
+        # Noisy window: keep the current state
         self.artifact = peak_to_peak(window, fs) > MAX_P2P_UV
         if self.artifact:
             self._since = None
             return self.closed
+        # Is the feature past the threshold towards the other state?
         self.value = alpha_feature(window, fs, self.band)
         crossing = self.value < self.off if self.closed else self.value > self.on
+        # Switch only after it has stayed past the threshold long enough
         if not crossing:
             self._since = None
         elif self._since is None:
@@ -94,19 +100,17 @@ class AlphaDetector:
             self._since = None
         return self.closed
 
-    def reset(self):
-        self.closed = False
-        self._since = None
-
 
 def load_alpha_calibration(stream_name: str | None, path: Path = ALPHA_CALIBRATION_FILE) -> dict | None:
     """
     The saved alpha calibration, or None (with a printed reason).
-    stream_name None = do not check which headset it was made with (mock / replay).
+    stream_name None = do not check which headset it was made with.
     """
+    # Missing file
     if not path.exists():
         print(f"[WARN] No alpha calibration ({path.name}). Run:  python alpha/record.py")
         return None
+    # Unreadable file or missing keys
     try:
         cal = json.loads(path.read_text(encoding="utf-8"))
         for key in ("channels", "band", "window_s", "threshold_on", "threshold_off", "verdict"):
@@ -114,10 +118,12 @@ def load_alpha_calibration(stream_name: str | None, path: Path = ALPHA_CALIBRATI
     except (ValueError, KeyError, TypeError) as e:
         print(f"[WARN] {path.name} is unreadable ({e}). Run:  python alpha/record.py")
         return None
+    # Made with another headset
     if stream_name is not None and cal.get("stream") and cal["stream"] != stream_name:
         print(f"[WARN] {path.name} was made with '{cal['stream']}', not '{stream_name}'. "
               "Recalibrate with:  python alpha/record.py")
         return None
+    # Judged unsuitable (and not saved with --force)
     if cal["verdict"] == "unsuitable" and not cal.get("forced"):
         print(f"[WARN] {path.name} says alpha control is unsuitable for this user.")
         return None

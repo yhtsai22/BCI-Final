@@ -1,8 +1,8 @@
 """
-Reading and writing calibration recordings (alpha/record.py, ssvep/calibrate_drive.py).
+Reading and writing calibration recordings (alpha/record.py).
 
 A recording folder holds:
-    eeg.csv       time + every channel, one row per sample (written by ssvep/eeg_source.py)
+    eeg.csv       time + every channel, one row per sample (written by bci_car/eeg_source.py)
     events.csv    time,event,label,trial   event = start | end; a segment lasts until the next row
     session.json  settings and the stream name
 """
@@ -34,9 +34,16 @@ def load_segments(path: Path) -> list[dict]:
     return segments
 
 
+# Recording settings (sample rate, stream name, ...); {} if there is no session.json
 def load_session(folder: Path) -> dict:
     path = Path(folder) / "session.json"
     return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+
+
+# Newest recording folder (folder names are date_time, so the last one sorted)
+def latest_recording(folder: Path) -> Path | None:
+    runs = sorted(p for p in Path(folder).glob("*") if (p / "eeg.csv").exists())
+    return runs[-1] if runs else None
 
 
 class EventWriter:
@@ -53,8 +60,3 @@ class EventWriter:
 
     def close(self):
         self._file.close()
-
-
-def latest_recording(folder: Path) -> Path | None:
-    runs = sorted(p for p in Path(folder).glob("*") if (p / "eeg.csv").exists())
-    return runs[-1] if runs else None

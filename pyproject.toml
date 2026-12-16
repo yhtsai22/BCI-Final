@@ -12,7 +12,6 @@ dependencies = [
     "pyserial>=3.5",
     "keyboard>=0.13.5",
     "colorama>=0.4.6",
-    "pyside6-essentials>=6.12.1",
     "matplotlib>=3.11.2",
 ]
 

@@ -1,1 +1,1 @@
-"""Shared code for the BCI car: alpha, head-turn and SSVEP detection plus the main loop."""
+"""Shared code for the BCI car: alpha and head-turn detection plus the main loop."""

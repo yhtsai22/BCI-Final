@@ -17,7 +17,7 @@ What it does:
        AUC         1.0 = perfect, 0.5 = chance
        detection   share of closed windows above the threshold   (cross-validated)
        false       share of open windows above the threshold     (cross-validated)
-       latency     how long after closing the eyes the car would start (with the 0.6 s hold)
+       latency     how long after closing the eyes the car would start (with the ON_HOLD_S hold)
      Cross-validation leaves one open+closed round out at a time, so the numbers predict
      how it works on new data, not how well it fits this recording.
   4. Verdict:
@@ -49,25 +49,28 @@ from bci_car.alpha import (ALPHA_CALIBRATION_FILE, ARTIFACT_BAND_HZ, MAX_P2P_UV,
 from bci_car.recording import latest_recording, load_eeg, load_segments, load_session
 
 RECORDINGS_DIR = Path(__file__).resolve().parent / "recordings"
-WINDOW_S = 1.0
-STEP_S = 0.2
-SKIP_S = 1.5
-IAF_RANGE_HZ = (7.0, 13.0)
-BAND_HALF_WIDTH_HZ = 2.0
+WINDOW_S = 1.0           # window length (same as online)
+STEP_S = 0.2             # window step (same as the online loop)
+SKIP_S = 1.5             # skip the start of each period (reaction time + eyelid artifact)
+IAF_RANGE_HZ = (7.0, 13.0)   # search range for the personal alpha frequency
+BAND_HALF_WIDTH_HZ = 2.0     # alpha band = IAF +- this
 FALSE_TARGET = 0.03      # threshold = this upper quantile of eyes-open values
 CANDIDATES = [("O1", "O2"), ("O1", "O2", "Pz"), ("O1",), ("O2",)]
 VERDICT_TEXT = {"suitable": "適合", "marginal": "勉強可用", "unsuitable": "不適合"}
 
+# Chart colors
 BLUE, ORANGE, INK, MUTED, GRID = "#257de0", "#f47230", "#191919", "#666666", "#e4e4e4"
 
 
 def window_grid(t, x, fs, window_s, segments):
     """Window end times every STEP_S during the recorded periods, plus the windows' spectra."""
+    # Window end times inside the recorded periods
     n = int(window_s * fs)
     ends = np.concatenate([np.arange(s["start"] + STEP_S, s["end"] + 1e-9, STEP_S) for s in segments])
     idx = np.searchsorted(t, ends)
     keep = (idx >= n) & (idx <= len(t))
     ends, idx = ends[keep], idx[keep]
+    # Spectrum and peak-to-peak (for noise rejection) of every window
     sos = butter(4, ARTIFACT_BAND_HZ, btype="band", fs=fs, output="sos")
     spectra, p2p = [], []
     for i in idx:
@@ -130,7 +133,9 @@ def detection_latency(ends, values, clean, seg, thr):
     return None
 
 
+# Score one channel set: AUC, cross-validated detection / false rate, latency, thresholds
 def evaluate(set_names, labels_all, F, p2p, labels, trials, inside, ends, segments):
+    # Feature per window (mean over the set), keep clean windows inside the periods
     rows = [labels_all.index(c) for c in set_names]
     values = F[:, rows].mean(axis=1)
     clean = p2p[:, rows].max(axis=1) <= MAX_P2P_UV
@@ -138,6 +143,7 @@ def evaluate(set_names, labels_all, F, p2p, labels, trials, inside, ends, segmen
     is_open, is_closed = use & (labels == "open"), use & (labels == "closed")
     a = auc(values[is_open], values[is_closed])
 
+    # Leave-one-round-out: threshold from the other rounds' eyes-open windows, test on this round
     rounds = sorted(set(trials[is_open]) & set(trials[is_closed]))
     hits = total_c = false = total_o = 0
     latencies, detected = [], 0
@@ -156,6 +162,7 @@ def evaluate(set_names, labels_all, F, p2p, labels, trials, inside, ends, segmen
                 detected += 1
                 latencies.append(lat)
 
+    # Final thresholds from all rounds: on = upper quantile of eyes open, off = halfway to the open median
     on = float(np.quantile(values[is_open], 1 - FALSE_TARGET)) if is_open.any() else float("nan")
     med_open = float(np.median(values[is_open])) if is_open.any() else float("nan")
     med_closed = float(np.median(values[is_closed])) if is_closed.any() else float("nan")
@@ -179,6 +186,7 @@ def evaluate(set_names, labels_all, F, p2p, labels, trials, inside, ends, segmen
     }
 
 
+# suitable / marginal / unsuitable from the cross-validated scores
 def verdict_of(m) -> str:
     if m["auc"] >= 0.90 and m["detection"] >= 0.80 and m["false"] <= 0.05:
         return "suitable"
@@ -187,6 +195,7 @@ def verdict_of(m) -> str:
     return "unsuitable"
 
 
+# report.png: spectrum, feature over time, feature histogram
 def plot(path, best, ends, segments, freqs, opened, closed, band, t0):
     plt.rcParams["font.sans-serif"] = ["Microsoft JhengHei", "PingFang TC", "Heiti TC",
                                        "Noto Sans CJK TC", "DejaVu Sans"]
@@ -195,6 +204,7 @@ def plot(path, best, ends, segments, freqs, opened, closed, band, t0):
         ax.spines[["top", "right"]].set_visible(False)
         ax.grid(axis="y", color=GRID, linewidth=0.8)
 
+    # Spectrum: eyes open vs closed
     ax = axes[0]
     sel = (freqs >= 2) & (freqs <= 35)
     ax.plot(freqs[sel], 10 * np.log10(opened[sel]), color=BLUE, label="睜眼 open")
@@ -205,6 +215,7 @@ def plot(path, best, ends, segments, freqs, opened, closed, band, t0):
     ax.set_title(f"Spectrum ({'+'.join(best['channels'])})", loc="left", color=INK)
     ax.legend(frameon=False)
 
+    # Feature over time with both thresholds
     ax = axes[1]
     for seg in segments:
         if seg["label"] == "closed":
@@ -218,6 +229,7 @@ def plot(path, best, ends, segments, freqs, opened, closed, band, t0):
     ax.set_title("Feature over time", loc="left", color=INK)
     ax.legend(frameon=False, loc="upper right")
 
+    # Histogram of the feature for both classes
     ax = axes[2]
     vo, vc = best["values"][best["is_open"]], best["values"][best["is_closed"]]
     bins = np.linspace(min(vo.min(), vc.min()), max(vo.max(), vc.max()), 40)
@@ -235,6 +247,7 @@ def plot(path, best, ends, segments, freqs, opened, closed, band, t0):
 
 
 def main(argv=None):
+    # Command-line arguments
     parser = argparse.ArgumentParser(description="Analyze an alpha calibration recording")
     parser.add_argument("folder", nargs="?", help="Recording folder (default: latest)")
     parser.add_argument("--channels", help="Comma-separated channel set to use, e.g. O1,O2")
@@ -243,6 +256,7 @@ def main(argv=None):
     parser.add_argument("--no-save", action="store_true", help="Only print the report")
     args = parser.parse_args(argv)
 
+    # Load the recording
     folder = Path(args.folder) if args.folder else latest_recording(RECORDINGS_DIR)
     if folder is None or not (folder / "eeg.csv").exists():
         print("[FAIL] No recording found. Record one with:  python alpha/record.py")
@@ -262,6 +276,7 @@ def main(argv=None):
     fs = float(session.get("fs") or 1 / np.median(np.diff(t)))
     print(f"\n=== Alpha analysis: {folder.name}  ({len(segments)} periods, {fs:g} Hz) ===")
 
+    # Channel sets to compare
     if args.channels:
         candidates = [tuple(c.strip() for c in args.channels.split(","))]
     else:
@@ -271,17 +286,20 @@ def main(argv=None):
         print(f"[FAIL] None of the channel sets are in the recording ({labels_all}).")
         return None
 
+    # Cut into windows and label them open / closed
     ends, freqs, spectra, p2p = window_grid(t, x, fs, args.window, segments)
     labels, trials, inside = label_windows(ends, segments, args.window)
     if not (inside & (labels == "closed")).any() or not (inside & (labels == "open")).any():
         print("[FAIL] Need at least one complete eyes-open and eyes-closed period.")
         return None
 
+    # Personal alpha band and the feature of every window
     iaf_rows = [labels_all.index(c) for c in candidates[0]]
     iaf, f_axis, opened, closed = find_iaf(freqs, spectra, labels, inside, iaf_rows)
     band = (iaf - BAND_HALF_WIDTH_HZ, iaf + BAND_HALF_WIDTH_HZ)
     F = features(freqs, spectra, band)
 
+    # Score every channel set and print the table
     results = [evaluate(c, labels_all, F, p2p, labels, trials, inside, ends, segments)
                for c in candidates]
     print(f"Personal alpha frequency: {iaf:.2f} Hz  -> band {band[0]:.1f}-{band[1]:.1f} Hz\n")
@@ -292,6 +310,7 @@ def main(argv=None):
               f"{m['gain_db']:7.1f}dB{m['median_latency_s']:8.2f}s{m['detected_periods']:>9}"
               f"{m['rejected_windows']:7d}")
 
+    # Pick the best set (highest AUC, prefer two channels on ties) and judge it
     best = max(results, key=lambda m: (round(m["auc"], 2), len(m["channels"]) == 2))
     verdict = verdict_of(best)
     print(f"\nBest: {'+'.join(best['channels'])}  ->  判定：{VERDICT_TEXT[verdict]} ({verdict})")
@@ -301,13 +320,15 @@ def main(argv=None):
         print("  有反應但不夠穩：檢查 O1/O2 接觸、多錄幾輪，或比賽時多留反應時間。")
     else:
         print("  閉眼和睜眼分不太開：檢查 O1/O2 電極（頭髮撥開、確認阻抗），再錄一次；"
-              "若仍不行，改用 SSVEP（starter_car_eeg.py）或其他方式。")
+              "若仍不行，改用其他方式。")
     print(f"  門檻 on={best['threshold_on']:.3f}, off={best['threshold_off']:.3f} "
           f"(睜眼中位數 {best['median_open']:.3f}, 閉眼中位數 {best['median_closed']:.3f})")
 
+    # Save the chart
     plot(folder / "report.png", best, ends, segments, f_axis, opened, closed, band, t[0])
     print(f"\n[OK] Chart: {folder / 'report.png'}")
 
+    # Build and save alpha_calibration.json (not when unsuitable, unless --force)
     calibration = {
         "stream": session.get("stream", ""),
         "channels": best["channels"],
@@ -322,7 +343,6 @@ def main(argv=None):
                              "detected_periods", "median_open", "median_closed")},
         "forced": verdict == "unsuitable",
         "recording": folder.name,
-        "simulated": bool(session.get("simulated")),
         "created": datetime.now().isoformat(timespec="seconds"),
     }
     if args.no_save:
@@ -331,7 +351,7 @@ def main(argv=None):
         print(f"[INFO] Not saving {ALPHA_CALIBRATION_FILE.name} (unsuitable). Use --force to save anyway.")
         return calibration
     ALPHA_CALIBRATION_FILE.write_text(json.dumps(calibration, indent=2, ensure_ascii=False), encoding="utf-8")
-    print(f"[OK] Saved {ALPHA_CALIBRATION_FILE.name} — starter_car.py / starter_car_eeg.py will use it.")
+    print(f"[OK] Saved {ALPHA_CALIBRATION_FILE.name} — starter_car.py will use it.")
     return calibration
 
 

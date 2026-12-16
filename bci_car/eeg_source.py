@@ -1,5 +1,5 @@
 """
-EEG input for the SSVEP recorder: a real LSL headset, or a simulated one.
+EEG input for the alpha calibration recorder (alpha/record.py): a real LSL headset.
 
 core.LSLReceiver is not used here because recording needs things it does not offer:
 sample timestamps, every channel, no silent fallback to fake data, and no silent
@@ -19,8 +19,6 @@ CYGNUS_LABELS = ["Fp1", "Fp2", "T7", "T8", "O1", "O2", "Fz", "Pz"]
 
 class EEGSource:
     """Background thread that receives EEG, keeps the latest part, and saves it to CSV."""
-
-    simulated = False
 
     def __init__(self):
         self.name = ""
@@ -139,64 +137,3 @@ class LslSource(EEGSource):
             self.connected = True
             self.message = f"已連線 {self.name}（{self.fs:g} Hz）"
         inlet.close_stream()
-
-
-class SimulatedSource(EEGSource):
-    """
-    Fake headset for testing without hardware. Responds to the on-screen flicker, most
-    strongly around 12 Hz, on top of a strong natural 10 Hz alpha rhythm and blinks.
-    """
-
-    simulated = True
-    BEST_HZ = 12.0
-
-    def __init__(self, current_flicker, eyes_closed=None):
-        """
-        :param current_flicker: function returning the frequency being looked at, or None.
-        :param eyes_closed: optional function returning True while the eyes are closed:
-            alpha then grows strongly, the flicker response disappears, and closing or
-            opening the eyes makes a blink-like artifact. None = original behaviour.
-        """
-        super().__init__()
-        self.current_flicker = current_flicker
-        self.eyes_closed = eyes_closed
-
-    def _run(self):
-        rng = np.random.default_rng()
-        self.name, self.labels, self.fs = "模擬訊號", list(CYGNUS_LABELS), 1000.0
-        self.connected = True
-        self.message = "模擬訊號（不是真的腦波）"
-        visual = np.array([0.0, 0.0, 0.1, 0.1, 1.0, 1.0, 0.1, 0.6])  # strength per channel
-        frontal = np.array([1.0, 0.95, 0.1, 0.1, 0.03, 0.03, 0.3, 0.05])
-        slow = np.zeros(8)
-        last, next_blink = pylsl.local_clock(), pylsl.local_clock() + 2
-        was_closed = False
-        while self._running:
-            time.sleep(0.02)
-            count = int((pylsl.local_clock() - last) * self.fs)
-            if count < 1:
-                continue
-            t = last + np.arange(1, count + 1) / self.fs
-            last = t[-1]
-            noise = rng.normal(0, 4, (count, 8))
-            drift = slow + np.cumsum(rng.normal(0, 0.8, (count, 8)), axis=0)
-            slow = drift[-1] * 0.98
-            alpha_gain, closed = 1.0, False
-            if self.eyes_closed is not None:
-                closed = bool(self.eyes_closed())
-                alpha_gain = 3.0 if closed else 0.3
-                if closed != was_closed:  # eyelid movement looks like a blink on Fp1/Fp2
-                    next_blink = t[0] + 0.1
-                    was_closed = closed
-            alpha = alpha_gain * 8 * (1 + 0.5 * np.sin(2 * np.pi * 0.2 * t)) * np.sin(2 * np.pi * 10 * t)
-            freq = None if closed else self.current_flicker()
-            ssvep = np.zeros(count)
-            if freq:
-                amplitude = 1 + 4 * np.exp(-((freq - self.BEST_HZ) / 1.5) ** 2)
-                ssvep = amplitude * np.sin(2 * np.pi * freq * t)
-            blink = 150 * np.exp(-0.5 * ((t - next_blink) / 0.06) ** 2)
-            if t[-1] > next_blink + 0.5:
-                next_blink += rng.uniform(2, 6)
-            x = (200000 + noise + drift + np.outer(alpha + ssvep, visual)
-                 + np.outer(blink, frontal))
-            self._add(t, x)

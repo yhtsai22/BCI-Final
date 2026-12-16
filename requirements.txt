@@ -15,8 +15,7 @@ pyserial>=3.5
 keyboard>=0.13.5
 colorama>=0.4.6
 
-# SSVEP flicker window, recorder and analysis (ssvep/)
-pyside6-essentials>=6.8
+# Alpha calibration report (alpha/analyze.py)
 matplotlib>=3.9
 
 # Optional: Deep Learning & Advanced EEG Analysis (uncomment if needed, or run `uv sync --extra dl`)
