@@ -21,6 +21,7 @@ Usage:
 """
 
 import argparse
+import threading
 
 import numpy as np
 
@@ -48,7 +49,7 @@ GYRO_ROWS = slice(N_EEG, N_EEG + len(GYRO_INDICES))   # the next 3 rows are the 
 # feedback and its motors are not identical: tune each separately.
 TURN_LEFT_S = 0.8 / 4
 TURN_RIGHT_S = 0.8 / 4
-TURN_COOLDOWN_S = 3.0        # After a turn, ignore head movement this long (the head coming back)
+TURN_COOLDOWN_S = 1.0        # After a turn, ignore head movement this long (the head coming back)
 ALPHA_FREEZE_S = 0.5         # After a turn burst, ignore alpha this long (movement pollutes O1/O2)
 FORWARD_S = 0.5              # How long the car drives forward per eye closure
 # Eyes closed for ON_HOLD_S (bci_car/alpha.py, 0.8 s) -> ONE forward burst of FORWARD_S.
@@ -57,8 +58,19 @@ FORWARD_S = 0.5              # How long the car drives forward per eye closure
 # Controller state kept between loop ticks (current burst, cooldown, blocked direction)
 _state = {"action": "0", "action_until": float("-inf"), "turn_until": float("-inf"),
           "cooldown_until": float("-inf"), "was_closed": False,
-          "block_dir": None, "block_until": float("-inf")}
+          "block_dir": None, "block_until": float("-inf"), "beep_pending": False}
 OPPOSITE = {'3': '4', '4': '3'}
+
+
+def beep():
+    """Short beep in the background (winsound.Beep blocks, which would stall the control loop)."""
+    def play():
+        try:
+            import winsound  # Windows: a real tone, easy to hear in a noisy room
+            winsound.Beep(1000, 150)
+        except ImportError:
+            print("\a", end="", flush=True)
+    threading.Thread(target=play, daemon=True).start()
 _alpha: AlphaDetector | None = None      # None = alpha control off
 _head_calibration: dict | None = None    # None = head-turn control off
 
@@ -101,10 +113,15 @@ def custom_bci_controller(eeg_data: np.ndarray, sample_rate: int, gyro_data: np.
             _state["cooldown_until"] = now + turn_s + TURN_COOLDOWN_S
             _state["block_dir"] = OPPOSITE[turn]
             _state["block_until"] = _state["cooldown_until"] + RETURN_BLOCK_S
+            _state["beep_pending"] = True
         elif moved is not None:  # moved, but too slowly to count as a turn
             _state["block_dir"] = OPPOSITE[moved]
             _state["block_until"] = now + RETURN_BLOCK_S
     turning = now < _state["turn_until"]
+    # Beep once when the cooldown ends: the driver can turn the head again
+    if _state["beep_pending"] and now >= _state["cooldown_until"]:
+        _state["beep_pending"] = False
+        beep()
 
     # 2. Alpha -> ONE forward burst each time the eyes switch from open to closed
     #    (alpha is not updated during / right after a turn).
